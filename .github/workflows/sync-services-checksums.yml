@@ -1,0 +1,98 @@
+name: Sync services.json checksums
+
+# When a build republishes binaries here, their sha256 changes — but Burd's
+# app repo pins those checksums in src-tauri/services.json, so a stale pin makes
+# every download fail "Checksum verification failed!". This job re-syncs those
+# pins from each asset's published .sha256 sidecar and opens a PR on the app repo.
+
+on:
+  # Run after any build that (re)publishes release assets.
+  workflow_run:
+    workflows:
+      - "Build FrankenPHP"
+      - "Build mirror binaries"
+      - "Build PHP CLI"
+      - "Build bottle binaries"
+    types: [completed]
+  # Daily safety net + manual trigger.
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the app repo (services.json)
+        uses: actions/checkout@v4
+        with:
+          repository: digitalnodecom/burd
+          token: ${{ secrets.BURD_SYNC_TOKEN }}
+          path: burd
+
+      - name: Re-sync checksums from published .sha256 sidecars
+        id: sync
+        run: |
+          python3 - <<'PY'
+          import json, os, re, urllib.request, pathlib
+          path = pathlib.Path("burd/src-tauri/services.json")
+          catalog = json.loads(path.read_text())
+          text = path.read_text()
+
+          def sidecar(url):
+              with urllib.request.urlopen(url + ".sha256", timeout=30) as r:
+                  return r.read().decode().split()[0]
+
+          # Map each stale pinned checksum to the live one. Only touch assets
+          # hosted in burd-binaries (the ones this pipeline republishes).
+          updates = {}
+          for sid, svc in catalog["services"].items():
+              for plat, pc in (svc.get("platforms") or {}).items():
+                  dl = pc.get("download") or {}
+                  tmpl = dl.get("url_template")
+                  checksums = pc.get("checksums") or {}
+                  if not tmpl or not checksums or "burd-binaries" not in tmpl:
+                      continue
+                  for ver, pinned in checksums.items():
+                      url = tmpl.replace("{version}", ver)
+                      try:
+                          live = sidecar(url)
+                      except Exception as e:
+                          print(f"skip {sid} {plat} {ver}: {e}")
+                          continue
+                      if re.fullmatch(r"[0-9a-f]{64}", live) and live != pinned:
+                          print(f"update {sid} {plat} {ver}: {pinned[:12]}… -> {live[:12]}…")
+                          updates[pinned] = live
+
+          for old, new in updates.items():
+              text = text.replace(old, new)
+          json.loads(text)  # fail loudly if we somehow produced invalid JSON
+          path.write_text(text)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"changed={'true' if updates else 'false'}\n")
+          print(f"{len(updates)} checksum(s) updated")
+          PY
+
+      - name: Open a PR on the app repo
+        if: steps.sync.outputs.changed == 'true'
+        uses: peter-evans/create-pull-request@v6
+        with:
+          token: ${{ secrets.BURD_SYNC_TOKEN }}
+          path: burd
+          base: main
+          branch: chore/sync-services-checksums
+          delete-branch: true
+          commit-message: "chore(services): sync binary checksums to published assets"
+          title: "chore(services): sync binary checksums to published assets"
+          body: |
+            The binaries hosted in `digitalnodecom/burd-binaries` were republished,
+            so `src-tauri/services.json` pinned checksums no longer match. This
+            re-syncs them to the current assets, verified against each published
+            `.sha256` sidecar.
+
+            Automated by the **Sync services.json checksums** workflow in
+            burd-binaries. Merge to unblock downloads; no app code changed.
