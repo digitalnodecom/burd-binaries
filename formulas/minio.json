@@ -1,0 +1,15 @@
+{
+  "name": "minio",
+  "homebrew_formula": "minio",
+  "description": "High Performance, Kubernetes Native Object Storage (S3-compatible)",
+  "homepage": "https://min.io/",
+  "architectures": ["arm64", "x86_64"],
+  "macos_versions": ["sonoma", "sequoia", "tahoe"],
+  "binaries": ["minio"],
+  "main_binary": "minio",
+  "dependencies": [],
+  "test_commands": ["{main_binary} --version"],
+  "configs": [],
+  "default_port": 9000,
+  "notes": "MinIO uses date-based RELEASE versions (no semver). Upstream discontinued the dl.min.io binary CDN, so Burd sources it from this bottle mirror. x86_64 bottle is published only for sonoma."
+}

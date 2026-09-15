@@ -81,6 +81,21 @@ if [[ -f "$FORMULA_CONFIG" ]]; then
     fi
 fi
 
+# Resolve the bottle tag: the host OS bottle may not exist for this formula
+# (e.g. minio ships an x86_64 bottle only for sonoma). Fall back through the
+# known macOS codenames, newest first, to the newest tag actually published.
+if ! bottle_exists "$HOMEBREW_FORMULA" "$BOTTLE_ARCH"; then
+    log_warn "No $BOTTLE_ARCH bottle for $HOMEBREW_FORMULA; searching for an available tag"
+    for os in tahoe sequoia sonoma ventura; do
+        if [[ "$ARCH" == "arm64" ]]; then cand="arm64_${os}"; else cand="${os}"; fi
+        if bottle_exists "$HOMEBREW_FORMULA" "$cand"; then
+            BOTTLE_ARCH="$cand"; OS="$os"
+            log_info "Falling back to bottle tag: $BOTTLE_ARCH"
+            break
+        fi
+    done
+fi
+
 # Step 1: Fetch the bottle
 log_info "Step 1/6: Fetching bottle..."
 BOTTLE_PATH=$(fetch_bottle "$HOMEBREW_FORMULA" "$VERSION" "$BOTTLE_ARCH")
@@ -91,6 +106,12 @@ if [[ "$VERSION" == "latest" ]]; then
     # Extract version from filename like: redis--8.4.0.arm64_sonoma.bottle.tar.gz
     # or postgresql@17--17.7_1.arm64_sonoma.bottle.tar.gz
     VERSION=$(basename "$BOTTLE_PATH" | sed -E 's/.*--([0-9]+\.[0-9]+(\.[0-9]+)?(_[0-9]+)?).*/\1/' | sed 's/_[0-9]*$//')
+    # Some formulas (e.g. minio) use date-based versions the semver regex can't
+    # parse — fall back to the authoritative version from the Homebrew API.
+    if [[ -z "$VERSION" || "$VERSION" == *--* || "$VERSION" == *bottle* || "$VERSION" == *.tar.* ]]; then
+        VERSION=$(get_latest_version "$HOMEBREW_FORMULA")
+        log_info "Semver parse failed; using Homebrew API version: $VERSION"
+    fi
     log_info "Detected version: $VERSION"
 fi
 
